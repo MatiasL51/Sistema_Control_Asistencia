@@ -4,6 +4,7 @@ import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Query
+import com.google.gson.annotations.SerializedName
 
 // --- MODELOS DE PETICIÓN Y RESPUESTA ---
 
@@ -15,6 +16,7 @@ data class LoginRequest(
 data class LoginResponse(
     val success: Boolean,
     val message: String?,
+    @SerializedName("is_admin") val isAdmin: Boolean? = false,
     val token: String?
 )
 
@@ -60,4 +62,6 @@ interface ApiService {
         @Body request: ValidateQrRequest
     ): ValidateQrResponse
 
+    @GET("api/qr-logs/")
+    suspend fun getQrLogs(): List<QrUsageLog>
 }

@@ -10,6 +10,8 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,21 +20,37 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
-import java.text.SimpleDateFormat
-import java.util.*
 
-// Modelo de datos para simular el registro de QRs usados
+// Modelo de datos que mapea la respuesta JSON del endpoint GET /api/qr-logs/
 data class QrUsageLog(
     val id: String,
     val rut: String,
     val time: String,
     val status: String
 )
+
+// Función de validación de política de contraseña segura
+fun validarPasswordSegura(password: String): String? {
+    if (password.length < 7) {
+        return "La contraseña debe tener al menos 7 caracteres."
+    }
+    if (!password.any { it.isUpperCase() }) {
+        return "La contraseña debe incluir al menos una letra mayúscula."
+    }
+    if (!password.any { it.isDigit() }) {
+        return "La contraseña debe incluir al menos un número."
+    }
+    if (!password.any { !it.isLetterOrDigit() }) {
+        return "La contraseña debe incluir al menos un símbolo (ej: @, #, $, !)."
+    }
+    return null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,22 +61,46 @@ fun AdminScreen(
     var selectedTabIndex by remember { mutableStateOf(0) }
     val rojoPrincipal = Color(0xFFD32F2F)
 
-    // Estados para la pestaña de Crear Usuario
+    // Estados para la pestaña 1: Crear Usuario
     var newRut by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var createMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    var isLoadingCreate by remember { mutableStateOf(false) }
+
+    // Estados para la pestaña 2: Historial real de QRs usados desde MySQL
+    val qrLogs = remember { mutableStateListOf<QrUsageLog>() }
+    var isLoadingLogs by remember { mutableStateOf(false) }
+    var logsErrorMessage by remember { mutableStateOf<String?>(null) }
 
     // Coroutine scope necesario para ejecutar las peticiones de Retrofit
     val coroutineScope = rememberCoroutineScope()
 
-    // Estado simulado para el historial de QRs usados
-    val qrLogs = remember {
-        mutableStateListOf(
-            QrUsageLog("1", "12.345.678-9", "10:45 AM", "Usado Exitosamente"),
-            QrUsageLog("2", "9.876.543-2", "11:15 AM", "Usado Exitosamente"),
-            QrUsageLog("3", "15.432.109-K", "12:00 PM", "Caducado por Tiempo")
-        )
+    // Función para consultar el endpoint GET /api/qr-logs/
+    fun cargarHistorialQr() {
+        coroutineScope.launch {
+            isLoadingLogs = true
+            logsErrorMessage = null
+            try {
+                val logsDesdeServidor = RetrofitClient.apiService.getQrLogs()
+                qrLogs.clear()
+                qrLogs.addAll(logsDesdeServidor)
+            } catch (e: HttpException) {
+                logsErrorMessage = "Error del servidor (${e.code()}): no se pudo obtener el historial."
+            } catch (e: Exception) {
+                logsErrorMessage = "Error de conexión: ${e.localizedMessage}"
+            } finally {
+                isLoadingLogs = false
+            }
+        }
+    }
+
+    // Dispara la carga automáticamente al cambiar a la pestaña "QR Usados" (índice 1)
+    LaunchedEffect(selectedTabIndex) {
+        if (selectedTabIndex == 1) {
+            cargarHistorialQr()
+        }
     }
 
     Scaffold(
@@ -150,9 +192,15 @@ fun AdminScreen(
                                 newPassword = it
                                 createMessage = null
                             },
-                            label = { Text("Contraseña temporal") },
+                            label = { Text("Contraseña segura") },
                             leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                            visualTransformation = PasswordVisualTransformation(),
+                            trailingIcon = {
+                                val image = if (passwordVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(imageVector = image, contentDescription = "Mostrar/Ocultar contraseña")
+                                }
+                            },
+                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -163,18 +211,34 @@ fun AdminScreen(
                             )
                         )
 
+                        Text(
+                            text = "Mín. 7 caracteres, 1 mayúscula, 1 número y 1 símbolo.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, start = 4.dp)
+                        )
+
                         Spacer(modifier = Modifier.height(24.dp))
 
                         Button(
                             onClick = {
+                                val errorPassword = validarPasswordSegura(newPassword)
+
                                 if (newRut.isBlank() || newPassword.isBlank()) {
                                     isError = true
                                     createMessage = "Por favor completa todos los campos."
                                 } else if (newRut.length < 7) {
                                     isError = true
                                     createMessage = "El RUT ingresado no es válido."
+                                } else if (errorPassword != null) {
+                                    isError = true
+                                    createMessage = errorPassword
                                 } else {
-                                    // Lanzamos la petición de red con Retrofit hacia Django
+                                    isLoadingCreate = true
+                                    createMessage = null
+
                                     coroutineScope.launch {
                                         try {
                                             val requestData = CreateUserRequest(
@@ -182,8 +246,8 @@ fun AdminScreen(
                                                 password = newPassword
                                             )
 
-                                            // Llamada real al servicio backend
                                             val response = RetrofitClient.apiService.createUser(requestData)
+                                            isLoadingCreate = false
 
                                             if (response.success) {
                                                 isError = false
@@ -195,16 +259,19 @@ fun AdminScreen(
                                                 createMessage = response.message ?: "No se pudo crear el usuario."
                                             }
                                         } catch (e: HttpException) {
+                                            isLoadingCreate = false
                                             isError = true
                                             val errorBody = e.response()?.errorBody()?.string()
                                             createMessage = "Error del servidor: $errorBody"
                                         } catch (e: Exception) {
+                                            isLoadingCreate = false
                                             isError = true
                                             createMessage = "Error de red: ${e.localizedMessage}"
                                         }
                                     }
                                 }
                             },
+                            enabled = !isLoadingCreate,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = rojoPrincipal,
                                 contentColor = Color.White
@@ -213,7 +280,15 @@ fun AdminScreen(
                                 .fillMaxWidth()
                                 .height(50.dp)
                         ) {
-                            Text(text = "Crear Cuenta", fontSize = 16.sp)
+                            if (isLoadingCreate) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text(text = "Crear Cuenta", fontSize = 16.sp)
+                            }
                         }
 
                         if (createMessage != null) {
@@ -228,7 +303,7 @@ fun AdminScreen(
                     }
                 }
                 1 -> {
-                    // --- PESTAÑA 2: HISTORIAL DE QR USADOS ---
+                    // --- PESTAÑA 2: HISTORIAL DE QR USADOS (DESDE MYSQL) ---
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -237,10 +312,13 @@ fun AdminScreen(
                         Button(
                             onClick = { onOpenScannerClick() },
                             colors = ButtonDefaults.buttonColors(containerColor = rojoPrincipal),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 16.dp)
                         ) {
                             Text(text = "Escanear QR de Usuario con la Cámara")
                         }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -256,59 +334,81 @@ fun AdminScreen(
                             )
 
                             OutlinedButton(
-                                onClick = {
-                                    val currentTime = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
-                                    val randomRut = "${(10..25).random()}.${(100..999).random()}.${(100..999).random()}-K"
-                                    qrLogs.add(0, QrUsageLog(id = UUID.randomUUID().toString(), rut = randomRut, time = currentTime, status = "Usado Exitosamente"))
-                                }
+                                onClick = { cargarHistorialQr() },
+                                enabled = !isLoadingLogs
                             ) {
-                                Text("Simular Escaneo", color = rojoPrincipal)
+                                Text("Actualizar", color = rojoPrincipal)
                             }
                         }
 
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(qrLogs) { log ->
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                                    )
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(16.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                        if (isLoadingLogs) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = rojoPrincipal)
+                            }
+                        } else if (logsErrorMessage != null) {
+                            Text(
+                                text = logsErrorMessage!!,
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 14.sp
+                            )
+                        } else if (qrLogs.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Aún no hay códigos QR escaneados en la base de datos.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(qrLogs) { log ->
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                        )
                                     ) {
-                                        Column {
-                                            Text(
-                                                text = "RUT: ${log.rut}",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 16.sp,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = "Hora: ${log.time}",
-                                                fontSize = 13.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Surface(
-                                            color = if (log.status.contains("Exitosamente")) Color(0xFFE8F5E9) else Color(0xFFFFEBEE),
-                                            shape = MaterialTheme.shapes.small
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = log.status,
-                                                color = if (log.status.contains("Exitosamente")) Color(0xFF2E7D32) else Color(0xFFC62828),
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
+                                            Column {
+                                                Text(
+                                                    text = "RUT: ${log.rut}",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 16.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = "Hora: ${log.time}",
+                                                    fontSize = 13.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Surface(
+                                                color = if (log.status.contains("Exitosamente")) Color(0xFFE8F5E9) else Color(0xFFFFEBEE),
+                                                shape = MaterialTheme.shapes.small
+                                            ) {
+                                                Text(
+                                                    text = log.status,
+                                                    color = if (log.status.contains("Exitosamente")) Color(0xFF2E7D32) else Color(0xFFC62828),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
