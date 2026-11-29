@@ -3,9 +3,13 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from django.utils import timezone
-from .models import QrTokenRecord, User, QrUsageLog # Tu modelo de base de datos que almacena los tokens generados
+from .models import QrTokenRecord, User, QrUsageLog, QrUsageLog # Tu modelo de base de datos que almacena los tokens generados
 from django.contrib.auth import authenticate
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.core.cache import cache
+import time
 
 User = get_user_model()
 
@@ -19,9 +23,18 @@ class CreateUserView(APIView):
             
         if User.objects.filter(rut=rut).exists():
             return Response({"success": False, "message": "El usuario ya existe"}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Validación de política de contraseña segura
+        try:
+            validate_password(password)
+        except ValidationError as e:
+            return Response(
+                {"success": False, "message": " ".join(e.messages)},
+                status=status.HTTP_400_BAD_REQUEST
+            )
             
         try:
-            # 👈 Usamos create_user pasando únicamente el rut y la contraseña (y campos opcionales si los requiere)
+            # Usamos create_user pasando únicamente el rut y la contraseña (y campos opcionales si los requiere)
             User.objects.create_user(
                 rut=rut,
                 password=password,
@@ -42,48 +55,108 @@ class CreateUserView(APIView):
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         
 class LoginView(APIView):
+    MAX_ATTEMPTS = 5
+    LOCKOUT_SECONDS = 30
+
     def post(self, request):
-        rut = request.data.get("rut")
-        password = request.data.get("password")
-        
-        # Autentica usando el RUT como username (o ajusta según tu modelo)
-        user = authenticate(username=rut, password=password)
-        
+        rut = request.data.get("rut", "").strip()
+        password = request.data.get("password", "")
+
+        if not rut or not password:
+            return Response(
+                {"success": False, "message": "Ingresa RUT y contraseña."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Claves únicas en caché por RUT
+        attempts_key = f"login_attempts_{rut}"
+        lock_key = f"login_lock_{rut}"
+
+        # 1. Verificar si la cuenta está bloqueada actualmente
+        if cache.get(lock_key):
+            return Response(
+                {
+                    "success": False,
+                    "message": f"Demasiados intentos fallidos. Espera {self.LOCKOUT_SECONDS} segundos.",
+                    "locked": True,
+                    "retry_after": self.LOCKOUT_SECONDS
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS
+            )
+
+        # 2. Validar credenciales
+        user = authenticate(request, rut=rut, password=password)
+
         if user is not None:
-            return Response({
-        "success": True,
-        "token": "tu_token_aqui", # o el mensaje que uses
-        "message": "Login exitoso"
-        }, status=status.HTTP_200_OK)
-        
+            # Login exitoso: limpiamos el contador de intentos fallidos
+            cache.delete(attempts_key)
+            cache.delete(lock_key)
+            return Response(
+                {
+                    "success": True,
+                    "message": "Inicio de sesión exitoso",
+                    "is_admin": user.is_staff,
+                    "rut": user.rut
+                },
+                status=status.HTTP_200_OK
+            )
+
+        # 3. Login fallido: incrementamos intentos
+        attempts = cache.get(attempts_key, 0) + 1
+
+        if attempts >= self.MAX_ATTEMPTS:
+            # Activamos el bloqueo por 3 segundos y reiniciamos el contador
+            cache.set(lock_key, True, timeout=self.LOCKOUT_SECONDS)
+            cache.delete(attempts_key)
+            return Response(
+                {
+                    "success": False,
+                    "message": f"Límite de {self.MAX_ATTEMPTS} intentos alcanzado. Bloqueado por {self.LOCKOUT_SECONDS} segundos.",
+                    "locked": True,
+                    "retry_after": self.LOCKOUT_SECONDS
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS
+            )
+
+        # Guardamos el nuevo conteo de intentos fallidos
+        cache.set(attempts_key, attempts, timeout=300)
+        intentos_restantes = self.MAX_ATTEMPTS - attempts
+
         return Response(
-            {"error": "Credenciales inválidas"}, 
-            status=status.HTTP_400_BAD_REQUEST
+            {
+                "success": False,
+                "message": f"Credenciales incorrectas. Te quedan {intentos_restantes} intento(s)."
+            },
+            status=status.HTTP_401_UNAUTHORIZED
         )
 
 class QrUsageLogListView(APIView):
     def get(self, request):
         try:
-            # Obtenemos todos los registros de QR ordenados del más reciente al más antiguo
-            records = QrTokenRecord.objects.all().order_by('-created_at')
+            # Ordenamos por ID descendente (los más recientes primero)
+            logs = QrUsageLog.objects.all().order_by('-id')
             
-            data = [
-                {
-                    "id": r.id,
-                    "rut": r.user.username, # El username almacena el RUT del usuario
-                    "token": r.token,
-                    "is_used": r.is_used,
-                    "created_at": str(r.created_at),
-                    "expires_at": str(r.expires_at)
-                }
-                for r in records
-            ]
-            
+            data = []
+            for log in logs:
+                # Ajusta 'created_at' o 'timestamp' al nombre real de tu campo de fecha en QrUsageLog
+                hora_formateada = (
+                    log.created_at.strftime("%I:%M %p") 
+                    if hasattr(log, 'created_at') and log.created_at 
+                    else "Registrado"
+                )
+                
+                data.append({
+                    "id": str(log.id),
+                    "rut": log.rut,
+                    "time": hora_formateada,
+                    "status": log.status
+                })
+                
             return Response(data, status=status.HTTP_200_OK)
             
         except Exception as e:
             return Response(
-                {"error": str(e)}, 
+                {"success": False, "message": f"Error al obtener historial: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 

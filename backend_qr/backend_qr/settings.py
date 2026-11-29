@@ -25,7 +25,12 @@ SECRET_KEY = 'django-insecure-nz*$$=%hcft3n^cd043&*4geugka=4qg5q8qm$48*069n%$p0m
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = [
+    'localhost',
+    '127.0.0.1',
+    '.ngrok-free.app',
+    '.ngrok-free.dev',
+]
 
 
 # Application definition
@@ -102,6 +107,9 @@ AUTH_PASSWORD_VALIDATORS = [
     },
     {
         'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator',
+    },
+    {
+        'NAME': 'api.validators.CustomPasswordValidator',
     },
 ]
 
