@@ -162,40 +162,35 @@ class QrUsageLogListView(APIView):
 
 class ValidateQrView(APIView):
     def post(self, request):
-        print("--- DEPURANDO VALIDADOR DE QR ---")
-        print("REQUEST DATA:", request.data)
+        # Lee 'qr_data' o 'rut' enviado desde el ESP32 o la app Android
+        dato_qr = request.data.get("qr_data") or request.data.get("rut")
         
-        # 1. Capturamos 'qr_token' (que es lo que manda Android) o 'rut' por compatibilidad
-        raw_token = request.data.get("qr_token") or request.data.get("rut")
-        
-        if not raw_token:
-            return Response({
-                "success": False, 
-                "message": "Falta el campo qr_token en la petición."
-            }, status=status.HTTP_400_BAD_REQUEST)
-            
-        # 2. Si viene con el prefijo 'ACCESS_TOKEN_RUT:', extraemos solo el RUT
-        token_str = str(raw_token)
-        if "ACCESS_TOKEN_RUT:" in token_str:
-            rut_limpio = token_str.split("ACCESS_TOKEN_RUT:")[1]
-        else:
-            rut_limpio = token_str
-            
-        try:
-            # 3. Guardamos el registro exitosamente en MySQL
-            QrUsageLog.objects.create(
-                rut=rut_limpio,
-                status="Usado Exitosamente"
+        if not dato_qr:
+            return Response(
+                {"success": False, "message": "Código QR vacío."},
+                status=status.HTTP_400_BAD_REQUEST
             )
-            
+
+        # Busca al usuario en MySQL por su RUT
+        usuario = User.objects.filter(rut=str(dato_qr).strip()).first()
+
+        if usuario:
+            # Registra el escaneo exitoso en el historial de MySQL
+            QrUsageLog.objects.create(
+                rut=usuario.rut,
+                status="Validado Exitosamente (ESP32)"
+            )
             return Response({
                 "success": True,
-                "message": f"QR validado correctamente para el RUT {rut_limpio}"
+                "message": f"Acceso permitido para {usuario.rut}"
             }, status=status.HTTP_200_OK)
-            
-        except Exception as e:
-            print("ERROR AL GUARDAR QR:", str(e))
+        else:
+            # Registra el intento fallido
+            QrUsageLog.objects.create(
+                rut=str(dato_qr)[:15],
+                status="QR Inválido / No encontrado"
+            )
             return Response({
                 "success": False,
-                "message": f"Error interno: {str(e)}"
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                "message": "Usuario no registrado o QR inválido."
+            }, status=status.HTTP_401_UNAUTHORIZED)
