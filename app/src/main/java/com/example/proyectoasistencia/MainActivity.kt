@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
                     when (currentScreen) {
                         is Screen.Login -> {
                             LoginScreen(
-                                onLoginSuccess = { rut, isAdmin ->
+                                onLoginSuccess = { isAdmin, rut ->
                                     loggedUserRut = rut
                                     // Redirección condicional según el rol devuelto (Admin vs Usuario Regular)
                                     currentScreen = if (isAdmin) {
