@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.cache import cache
+from rest_framework.permissions import AllowAny
 import time
 
 User = get_user_model()
@@ -161,36 +162,42 @@ class QrUsageLogListView(APIView):
             )
 
 class ValidateQrView(APIView):
+    permission_classes = [AllowAny]
+
     def post(self, request):
-        # Lee 'qr_data' o 'rut' enviado desde el ESP32 o la app Android
-        dato_qr = request.data.get("qr_data") or request.data.get("rut")
-        
-        if not dato_qr:
+        # 1. Obtiene el valor enviado (soporta 'rut' o 'qr_data')
+        raw_value = str(request.data.get("rut") or request.data.get("qr_data") or "").strip()
+
+        if not raw_value:
             return Response(
                 {"success": False, "message": "Código QR vacío."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Busca al usuario en MySQL por su RUT
-        usuario = User.objects.filter(rut=str(dato_qr).strip()).first()
+        # 2. Elimina el prefijo "ACCESS_TOKEN_RUT:" si viene incluido
+        if raw_value.startswith("ACCESS_TOKEN_RUT:"):
+            rut_limpio = raw_value.replace("ACCESS_TOKEN_RUT:", "", 1).strip()
+        elif ":" in raw_value:
+            rut_limpio = raw_value.split(":", 1)[1].strip()
+        else:
+            rut_limpio = raw_value
+
+        # 3. Busca el usuario en MySQL (considera con o sin guion si aplica)
+        usuario = User.objects.filter(rut=rut_limpio).first()
 
         if usuario:
-            # Registra el escaneo exitoso en el historial de MySQL
+            # Registra el uso del QR (ajusta los campos según tu modelo de historial)
             QrUsageLog.objects.create(
                 rut=usuario.rut,
-                status="Validado Exitosamente (ESP32)"
+                status="Validado Exitosamente"
             )
             return Response({
                 "success": True,
+                "rut": usuario.rut,
                 "message": f"Acceso permitido para {usuario.rut}"
             }, status=status.HTTP_200_OK)
-        else:
-            # Registra el intento fallido
-            QrUsageLog.objects.create(
-                rut=str(dato_qr)[:15],
-                status="QR Inválido / No encontrado"
-            )
-            return Response({
-                "success": False,
-                "message": "Usuario no registrado o QR inválido."
-            }, status=status.HTTP_401_UNAUTHORIZED)
+
+        return Response({
+            "success": False,
+            "message": "Usuario no registrado o QR inválido."
+        }, status=status.HTTP_401_UNAUTHORIZED)
